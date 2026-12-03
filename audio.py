@@ -1,73 +1,124 @@
+!pip install -q datasets soundfile
+
 import numpy as np
 import tensorflow as tf
 import matplotlib.pyplot as plt
+import soundfile as sf
+import io
 
+from datasets import load_dataset, Audio
+from scipy.signal import resample_poly //Imports the resampling function.
+It changes the sampling rate of audio.
+from math import gcd
+
+from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, confusion_matrix
 
-# Generate audio signals
+# 1. Load dataset
+dataset = load_dataset(
+    "PolyAI/minds14",
+    "en-US",
+    split="train"
+)
+
+dataset = dataset.cast_column("audio", Audio(decode=False))
+
+class_names = dataset.features["intent_class"].names
+
+print("Dataset loaded!")
+print("Total samples:", len(dataset))
+print("Classes:", class_names)
+
+# 2. Select maximum 20 samples per class
 np.random.seed(42)
 
-sample_rate = 8000
-duration = 1
-time = np.linspace(0, duration, sample_rate)
+indices_by_class = {}
 
-def generate_audio(label):
-    if label == 0:
-        frequency = np.random.uniform(300, 600)
+for i, label in enumerate(dataset["intent_class"]):
+    indices_by_class.setdefault(label, []).append(i)
+
+selected_indices = []
+
+for label, indices in indices_by_class.items():
+    chosen = np.random.choice(
+        indices,
+        size=min(20, len(indices)),
+        replace=False
+    )
+    selected_indices.extend(chosen)
+
+np.random.shuffle(selected_indices)
+dataset = dataset.select(selected_indices)
+
+print("Selected samples:", len(dataset))
+
+# 3. Convert audio into spectrogram
+def convert_to_spectrogram(audio_item):
+
+    if audio_item["bytes"] is not None:
+        audio, sr = sf.read(io.BytesIO(audio_item["bytes"]))
     else:
-        frequency = np.random.uniform(1000, 1500)
+        audio, sr = sf.read(audio_item["path"])
 
-    audio = np.sin(2 * np.pi * frequency * time)
-    noise = np.random.normal(0, 0.1, sample_rate)
+    if audio.ndim > 1:
+        audio = np.mean(audio, axis=1)
 
-    return audio + noise
+    if sr != 16000:
+        g = gcd(sr, 16000)
+        audio = resample_poly(audio, 16000 // g, sr // g)
 
-# Create training dataset
-X_train = []
-y_train = []
+    audio = audio.astype(np.float32)
 
-for i in range(500):
-    label = i % 2
-    X_train.append(generate_audio(label))
-    y_train.append(label)
+    target_length = 16000 * 3
 
-# Create testing dataset
-X_test = []
-y_test = []
+    if len(audio) < target_length:
+        audio = np.pad(audio, (0, target_length - len(audio)))
+    else:
+        audio = audio[:target_length]
 
-for i in range(200):
-    label = i % 2
-    X_test.append(generate_audio(label))
-    y_test.append(label)
-
-X_train = np.array(X_train, dtype=np.float32)
-X_test = np.array(X_test, dtype=np.float32)
-y_train = np.array(y_train)
-y_test = np.array(y_test)
-
-print("Training data:", X_train.shape)
-print("Testing data:", X_test.shape)
-
-# Convert audio into spectrograms
-def convert_to_spectrogram(audio):
     spec = tf.signal.stft(
         audio,
-        frame_length=256,
-        frame_step=128
+        frame_length=512,
+        frame_step=256
     )
 
     spec = tf.abs(spec)
+    spec = tf.math.log(spec + 1e-6)
     spec = tf.expand_dims(spec, axis=-1)
     spec = tf.image.resize(spec, [64, 64])
 
-    return spec
+    spec = (spec - tf.reduce_mean(spec)) / (
+        tf.math.reduce_std(spec) + 1e-6
+    )
 
-X_train_spec = convert_to_spectrogram(X_train)
-X_test_spec = convert_to_spectrogram(X_test)
+    return spec.numpy()
 
-print("Spectrogram shape:", X_train_spec.shape)
+# 4. Prepare data
+X = []
+y = []
 
-# Build CNN model
+for sample in dataset:
+    X.append(convert_to_spectrogram(sample["audio"]))
+    y.append(sample["intent_class"])
+
+X = np.array(X, dtype=np.float32)
+y = np.array(y)
+
+print("Data shape:", X.shape)
+
+# 5. Split data
+X_train, X_test, y_train, y_test = train_test_split(
+    X,
+    y,
+    test_size=0.2,
+    random_state=42,
+    stratify=y
+)
+
+print("Training:", X_train.shape)
+print("Testing:", X_test.shape)
+
+# 6. Build CNN model
 model = tf.keras.Sequential([
     tf.keras.layers.Input(shape=(64, 64, 1)),
     tf.keras.layers.Conv2D(32, 3, activation="relu"),
@@ -77,64 +128,76 @@ model = tf.keras.Sequential([
     tf.keras.layers.Flatten(),
     tf.keras.layers.Dense(64, activation="relu"),
     tf.keras.layers.Dropout(0.3),
-    tf.keras.layers.Dense(2, activation="softmax")
+    tf.keras.layers.Dense(len(class_names), activation="softmax")
 ])
 
-# Compile model
+# 7. Compile model
 model.compile(
     optimizer="adam",
     loss="sparse_categorical_crossentropy",
     metrics=["accuracy"]
 )
 
-# Train model
+# 8. Train model
 history = model.fit(
-    X_train_spec,
+    X_train,
     y_train,
-    epochs=2,
-    batch_size=32,
+    epochs=3,
+    batch_size=16,
     validation_split=0.2
 )
 
-# Evaluate model
-loss, accuracy = model.evaluate(X_test_spec, y_test)
+# 9. Evaluate model
+loss, accuracy = model.evaluate(X_test, y_test)
 
 print("Test Loss:", loss)
 print("Test Accuracy:", accuracy)
 
-# Predict classes
-predictions = model.predict(X_test_spec)
+# 10. Predict classes
+predictions = model.predict(X_test)
 y_pred = np.argmax(predictions, axis=1)
 
-# Classification report
+# 11. Classification report
 print(classification_report(
     y_test,
     y_pred,
-    target_names=["Low Frequency", "High Frequency"]
+    labels=list(range(len(class_names))),
+    target_names=class_names,
+    zero_division=0
 ))
 
-# Confusion matrix
-cm = confusion_matrix(y_test, y_pred)
+# 12. Confusion matrix
+cm = confusion_matrix(
+    y_test,
+    y_pred,
+    labels=list(range(len(class_names)))
+)
 
-plt.figure(figsize=(5, 4))
+plt.figure(figsize=(12, 9))
 plt.imshow(cm, cmap="Blues")
-plt.xticks([0, 1], ["Low", "High"])
-plt.yticks([0, 1], ["Low", "High"])
+plt.xticks(range(len(class_names)), class_names, rotation=90)
+plt.yticks(range(len(class_names)), class_names)
 plt.xlabel("Predicted")
 plt.ylabel("Actual")
-plt.title("Audio Classification Confusion Matrix")
+plt.title("MINDS-14 Audio Classification")
 plt.colorbar()
-
-for i in range(2):
-    for j in range(2):
-        plt.text(j, i, cm[i, j], ha="center", va="center")
-
+plt.tight_layout()
 plt.show()
 
-# Display sample waveform
-plt.figure(figsize=(10, 3))
-plt.plot(time, X_train[0])
-plt.title("Sample Audio Waveform")
-plt.xlabel("Time (seconds)")
-plt.ylabel("Amplitude")
+# 13. Accuracy and loss graphs
+plt.figure(figsize=(10, 4))
+
+plt.subplot(1, 2, 1)
+plt.plot(history.history["accuracy"], label="Training")
+plt.plot(history.history["val_accuracy"], label="Validation")
+plt.title("Model Accuracy")
+plt.legend()
+
+plt.subplot(1, 2, 2)
+plt.plot(history.history["loss"], label="Training")
+plt.plot(history.history["val_loss"], label="Validation")
+plt.title("Model Loss")
+plt.legend()
+
+plt.tight_layout()
 plt.show()
