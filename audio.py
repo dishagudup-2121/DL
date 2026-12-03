@@ -32,7 +32,8 @@ print("Classes:", class_names)
 # 2. Select maximum 20 samples per class
 np.random.seed(42)
 
-indices_by_class = {}
+indices_by_class = {} 
+//Creates an empty dictionary.A dictionary stores information in key-value pairs.
 
 for i, label in enumerate(dataset["intent_class"]):
     indices_by_class.setdefault(label, []).append(i)
@@ -43,7 +44,7 @@ for label, indices in indices_by_class.items():
     chosen = np.random.choice(
         indices,
         size=min(20, len(indices)),
-        replace=False
+        replace=False//the same recording cannot be selected twice.
     )
     selected_indices.extend(chosen)
 
