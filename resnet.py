@@ -1,82 +1,67 @@
-# IMPORT LIBRARIES
 import torch
 import torch.nn as nn
-import torch.optim as optim
 import torchvision
-
-from torchvision import models, transforms
-from torch.utils.data import DataLoader, Subset
-
-import numpy as np
+import torchvision.transforms as transforms
 import matplotlib.pyplot as plt
-import seaborn as sns
 
+from torch.utils.data import DataLoader, Subset
+from torchvision import models
 from sklearn.metrics import classification_report, confusion_matrix
 
-# SELECT DEVICE
+# Device
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("Device:", device)
 
-# PREPROCESSING
+# Preprocessing
 transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.Grayscale(num_output_channels=3),
     transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
+    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 ])
 
-# LOAD DATASET
+# Dataset
 train_data = torchvision.datasets.FashionMNIST(
-    root='./data', train=True, download=True, transform=transform
+    "./data", train=True, download=True, transform=transform
 )
-
 test_data = torchvision.datasets.FashionMNIST(
-    root='./data', train=False, download=True, transform=transform
+    "./data", train=False, download=True, transform=transform
 )
 
-# SELECT SMALL DATASET
-train_data = Subset(train_data, range(2000))
-test_data = Subset(test_data, range(500))
+train_data = Subset(train_data, range(500))
+test_data = Subset(test_data, range(200))
 
-train_loader = DataLoader(train_data, batch_size=32, shuffle=True)
-test_loader = DataLoader(test_data, batch_size=32, shuffle=False)
+train_loader = DataLoader(train_data, batch_size=8, shuffle=True)
+test_loader = DataLoader(test_data, batch_size=8)
 
-# LOAD PRETRAINED RESNET50
+class_names = [
+    "T-shirt", "Trouser", "Pullover", "Dress", "Coat",
+    "Sandal", "Shirt", "Sneaker", "Bag", "Ankle boot"
+]
+
+# Load pretrained ResNet50
 model = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
 
-# FREEZE ALL LAYERS
-for param in model.parameters():
-    param.requires_grad = False
+# Freeze all layers
+for p in model.parameters():
+    p.requires_grad = False
 
-# REPLACE FINAL LAYER
+# Replace final layer
 model.fc = nn.Linear(model.fc.in_features, 10)
-
 model = model.to(device)
 
-# COMPILE MODEL
+# Training
 criterion = nn.CrossEntropyLoss()
-optimizer = optim.Adam(model.fc.parameters(), lr=0.001)
+optimizer = torch.optim.Adam(model.fc.parameters(), lr=0.001)
 
-# TRAIN MODEL
-epochs = 2
-
-for epoch in range(epochs):
-
-    model.train()
-    running_loss = 0
-    correct = 0
-    total = 0
+for epoch in range(2):
+    model.eval()
+    model.fc.train()
+    total, correct, running_loss = 0, 0, 0
 
     for images, labels in train_loader:
-
-        images = images.to(device)
-        labels = labels.to(device)
+        images, labels = images.to(device), labels.to(device)
 
         optimizer.zero_grad()
-
         outputs = model(images)
         loss = criterion(outputs, labels)
 
@@ -84,66 +69,46 @@ for epoch in range(epochs):
         optimizer.step()
 
         running_loss += loss.item()
-
-        _, predicted = torch.max(outputs, 1)
+        predicted = outputs.argmax(dim=1)
         total += labels.size(0)
         correct += (predicted == labels).sum().item()
 
-    accuracy = 100 * correct / total
+    print(
+        f"Epoch {epoch+1}/2, "
+        f"Loss={running_loss/len(train_loader):.4f}, "
+        f"Accuracy={100*correct/total:.2f}%"
+    )
 
-    print("Epoch:", epoch + 1)
-    print("Loss:", running_loss / len(train_loader))
-    print("Accuracy:", accuracy)
-
-# TEST MODEL
+# Testing
 model.eval()
-
-y_true = []
-y_pred = []
+y_true, y_pred = [], []
 
 with torch.no_grad():
-
     for images, labels in test_loader:
-
-        images = images.to(device)
-
-        outputs = model(images)
-        _, predicted = torch.max(outputs, 1)
+        outputs = model(images.to(device))
+        predictions = outputs.argmax(dim=1)
 
         y_true.extend(labels.numpy())
-        y_pred.extend(predicted.cpu().numpy())
+        y_pred.extend(predictions.cpu().numpy())
 
-# CLASS NAMES
-class_names = [
-    'T-shirt', 'Trouser', 'Pullover', 'Dress', 'Coat',
-    'Sandal', 'Shirt', 'Sneaker', 'Bag', 'Ankle boot'
-]
-
-# CLASSIFICATION REPORT
-print("\nResNet50 Classification Report:")
-
+# Evaluation
+print("\nClassification Report:")
 print(classification_report(
-    y_true,
-    y_pred,
+    y_true, y_pred,
     target_names=class_names,
     zero_division=0
 ))
 
-# CONFUSION MATRIX
+# Confusion Matrix
 cm = confusion_matrix(y_true, y_pred)
 
 plt.figure(figsize=(9, 7))
-
-sns.heatmap(
-    cm,
-    annot=True,
-    fmt='d',
-    cmap='Blues',
-    xticklabels=class_names,
-    yticklabels=class_names
-)
-
+plt.imshow(cm, cmap="Blues")
+plt.xticks(range(10), class_names, rotation=45)
+plt.yticks(range(10), class_names)
 plt.xlabel("Predicted")
 plt.ylabel("Actual")
 plt.title("ResNet50 Confusion Matrix")
+plt.colorbar()
+plt.tight_layout()
 plt.show()
